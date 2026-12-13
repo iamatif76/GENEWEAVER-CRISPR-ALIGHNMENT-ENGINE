@@ -2,7 +2,7 @@
 import httpx
 
 from textual.app import App, ComposeResult
-from textual.containers import Vertical
+from textual.containers import Vertical, Horizontal
 from textual.widgets import (
     Static,
     Header,
@@ -10,10 +10,12 @@ from textual.widgets import (
     ProgressBar,
     Input,
     Button,
+    DataTable,
 )
 
 
 API_BASE_URL = "http://127.0.0.1:8000/api/v1"
+PAGE_SIZE = 10
 
 
 class GeneWeaverDashboard(App):
@@ -43,13 +45,34 @@ class GeneWeaverDashboard(App):
     Button {
         margin: 1;
     }
+
+    DataTable {
+        height: 14;
+        margin: 1;
+    }
+
+    #pagination {
+        height: auto;
+        align: center middle;
+    }
+
+    #page-label {
+        width: 16;
+        content-align: center middle;
+    }
     """
 
     def __init__(self):
         super().__init__()
+
         self.poll_timer = None
         self.current_genome_id = None
         self.job_status = None
+
+        self.current_job_id = None
+        self.current_page = 0
+        self.total_alignments = 0
+        self.results_loaded_for_job = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -109,16 +132,70 @@ class GeneWeaverDashboard(App):
                 id="alignment-progress",
             )
 
-        yield Static(
-            "ALIGNMENT RESULTS\nNo results available yet.",
-            id="alignment-results",
-            classes="panel panel-content",
-        )
+        with Vertical(classes="panel"):
+            yield Static(
+                "ALIGNMENT RESULTS",
+                id="results-summary",
+                classes="panel-content",
+            )
+
+            yield DataTable(id="alignment-table")
+
+            with Horizontal(id="pagination"):
+                yield Button(
+                    "Previous",
+                    id="prev-page",
+                    disabled=True,
+                )
+
+                yield Static(
+                    "Page 1 / 1",
+                    id="page-label",
+                )
+
+                yield Button(
+                    "Next",
+                    id="next-page",
+                    disabled=True,
+                )
 
         yield Footer()
 
+    def on_mount(self) -> None:
+        table = self.query_one("#alignment-table", DataTable)
+
+        table.add_columns(
+            "Chromosome",
+            "Start",
+            "End",
+            "Strand",
+            "Mismatches",
+            "Score",
+            "Risk",
+        )
+
     async def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id != "track-button":
+
+        button_id = event.button.id
+
+        if button_id == "prev-page":
+            if self.current_page > 0:
+                self.current_page -= 1
+                await self.load_alignment_results()
+            return
+
+        if button_id == "next-page":
+            total_pages = max(
+                1,
+                (self.total_alignments + PAGE_SIZE - 1) // PAGE_SIZE,
+            )
+
+            if self.current_page + 1 < total_pages:
+                self.current_page += 1
+                await self.load_alignment_results()
+            return
+
+        if button_id != "track-button":
             return
 
         job_id = self.query_one("#job-id", Input).value.strip()
@@ -129,13 +206,20 @@ class GeneWeaverDashboard(App):
             )
             return
 
-        # Stop polling the previous job, if any.
         if self.poll_timer is not None:
             self.poll_timer.stop()
             self.poll_timer = None
 
+        self.current_job_id = job_id
         self.current_genome_id = None
         self.job_status = None
+        self.current_page = 0
+        self.total_alignments = 0
+        self.results_loaded_for_job = None
+
+        self.query_one("#alignment-table", DataTable).clear(
+            columns=False
+        )
 
         self.query_one("#connection-status", Static).update(
             "Connecting to GeneWeaver API..."
@@ -150,6 +234,10 @@ class GeneWeaverDashboard(App):
             )
 
     async def refresh_job(self, job_id: str) -> None:
+
+        if job_id != self.current_job_id:
+            return
+
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
 
@@ -160,7 +248,7 @@ class GeneWeaverDashboard(App):
                 response.raise_for_status()
                 job = response.json()
 
-                # Update guide RNA information.
+                # Guide RNA information
                 self.query_one("#guide-info", Static).update(
                     "GUIDE RNA INFORMATION\n"
                     f"Guide RNA: {job.get('guide_sequence', '--')}\n"
@@ -168,7 +256,7 @@ class GeneWeaverDashboard(App):
                     f"Max mismatches: {job.get('max_mismatches', '--')}"
                 )
 
-                # Update real progress from the backend.
+                # Progress information
                 progress = max(
                     0,
                     min(100, int(job.get("progress_percent", 0))),
@@ -193,10 +281,11 @@ class GeneWeaverDashboard(App):
                     "Connected to GeneWeaver API"
                 )
 
-                # Fetch genome metadata when the genome changes.
+                # Genome information
                 genome_id = job.get("genome_id")
 
                 if genome_id and genome_id != self.current_genome_id:
+
                     genome_response = await client.get(
                         f"{API_BASE_URL}/genomes/{genome_id}"
                     )
@@ -213,20 +302,32 @@ class GeneWeaverDashboard(App):
 
                     self.current_genome_id = genome_id
 
-                # Display result summary when available.
+                # Alignment summary
                 summary = job.get("summary") or {}
 
-                self.query_one("#alignment-results", Static).update(
+                self.total_alignments = summary.get(
+                    "total_alignments", 0
+                )
+
+                self.query_one("#results-summary", Static).update(
                     "ALIGNMENT RESULTS\n"
-                    f"Total alignments: {summary.get('total_alignments', 0)}\n"
+                    f"Total alignments: {self.total_alignments}\n"
                     f"Exact matches: {summary.get('exact_matches', 0)}\n"
                     f"High risk: {summary.get('high_risk_count', 0)}\n"
                     f"Moderate risk: {summary.get('moderate_risk_count', 0)}\n"
                     f"Low risk: {summary.get('low_risk_count', 0)}"
                 )
 
-                # Stop polling when the job reaches a terminal state.
+                # Fetch individual results after completion.
+                if status == "completed":
+                    if self.results_loaded_for_job != job_id:
+                        self.current_page = 0
+                        await self.load_alignment_results()
+                        self.results_loaded_for_job = job_id
+
+                # Stop polling after completion or failure.
                 if status in ("completed", "failed"):
+
                     if self.poll_timer is not None:
                         self.poll_timer.stop()
                         self.poll_timer = None
@@ -239,6 +340,7 @@ class GeneWeaverDashboard(App):
                         )
 
         except httpx.HTTPStatusError as exc:
+
             if exc.response.status_code == 404:
                 message = "Job ID not found. Check the ID and try again."
             else:
@@ -251,14 +353,98 @@ class GeneWeaverDashboard(App):
                 self.poll_timer = None
 
         except httpx.RequestError:
+
             self.query_one("#connection-status", Static).update(
                 "Cannot connect to API. Is the FastAPI server running?"
             )
 
-        except (ValueError, KeyError) as exc:
+        except (ValueError, KeyError, TypeError) as exc:
+
             self.query_one("#connection-status", Static).update(
                 f"Invalid API response: {exc}"
             )
+
+    async def load_alignment_results(self) -> None:
+
+        if not self.current_job_id:
+            return
+
+        try:
+            offset = self.current_page * PAGE_SIZE
+
+            async with httpx.AsyncClient(timeout=10.0) as client:
+
+                response = await client.get(
+                    f"{API_BASE_URL}/jobs/{self.current_job_id}/results",
+                    params={
+                        "limit": PAGE_SIZE,
+                        "offset": offset,
+                    },
+                )
+
+                response.raise_for_status()
+                results = response.json()
+
+            table = self.query_one("#alignment-table", DataTable)
+
+            table.clear(columns=False)
+
+            for hit in results:
+
+                table.add_row(
+                    str(hit.get("chromosome", "--")),
+                    str(hit.get("start_position", "--")),
+                    str(hit.get("end_position", "--")),
+                    str(hit.get("strand", "--")),
+                    str(hit.get("mismatch_count", "--")),
+                    str(hit.get("score", "--")),
+                    str(hit.get("risk_category", "--")).upper(),
+                )
+
+            if not results:
+                self.query_one("#results-summary", Static).update(
+                    "ALIGNMENT RESULTS\n"
+                    "No alignment hits found for this job."
+                )
+
+            self.update_pagination_controls()
+
+        except httpx.HTTPStatusError as exc:
+
+            self.query_one("#connection-status", Static).update(
+                f"Could not load results: HTTP {exc.response.status_code}"
+            )
+
+        except httpx.RequestError:
+
+            self.query_one("#connection-status", Static).update(
+                "Network error while loading alignment results."
+            )
+
+        except (ValueError, TypeError, KeyError) as exc:
+
+            self.query_one("#connection-status", Static).update(
+                f"Invalid alignment results: {exc}"
+            )
+
+    def update_pagination_controls(self) -> None:
+
+        total_pages = max(
+            1,
+            (self.total_alignments + PAGE_SIZE - 1) // PAGE_SIZE,
+        )
+
+        self.query_one("#page-label", Static).update(
+            f"Page {self.current_page + 1} / {total_pages}"
+        )
+
+        self.query_one("#prev-page", Button).disabled = (
+            self.current_page == 0
+        )
+
+        self.query_one("#next-page", Button).disabled = (
+            self.current_page + 1 >= total_pages
+        )
 
 
 if __name__ == "__main__":
