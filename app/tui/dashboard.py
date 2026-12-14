@@ -139,6 +139,12 @@ class GeneWeaverDashboard(App):
                 classes="panel-content",
             )
 
+            yield Static(
+                "Waiting for alignment results...",
+                id="results-status",
+                classes="panel-content",
+            )
+
             yield DataTable(id="alignment-table")
 
             with Horizontal(id="pagination"):
@@ -322,8 +328,11 @@ class GeneWeaverDashboard(App):
                 if status == "completed":
                     if self.results_loaded_for_job != job_id:
                         self.current_page = 0
-                        await self.load_alignment_results()
-                        self.results_loaded_for_job = job_id
+
+                        results_loaded = await self.load_alignment_results()
+
+                        if results_loaded:
+                            self.results_loaded_for_job = job_id
 
                 # Stop polling after completion or failure.
                 if status in ("completed", "failed"):
@@ -335,23 +344,25 @@ class GeneWeaverDashboard(App):
                     if status == "failed":
                         error = job.get("error_message") or "Unknown error"
 
-                        self.query_one("#connection-status", Static).update(
-                            f"Alignment failed: {error}"
+                        self.query_one("#progress-status", Static).update(
+                            f"Status: FAILED\nError: {error}"
                         )
 
         except httpx.HTTPStatusError as exc:
 
             if exc.response.status_code == 404:
-                message = "Job ID not found. Check the ID and try again."
+                message = "Job ID or genome not found. Check the ID and try again."
+
+                self.query_one("#connection-status", Static).update(message)
+
+                if self.poll_timer is not None:
+                    self.poll_timer.stop()
+                    self.poll_timer = None
+
             else:
-                message = f"API error: HTTP {exc.response.status_code}"
-
-            self.query_one("#connection-status", Static).update(message)
-
-            if self.poll_timer is not None:
-                self.poll_timer.stop()
-                self.poll_timer = None
-
+                self.query_one("#connection-status", Static).update(
+                    f"Temporary API error: HTTP {exc.response.status_code}. Retrying..."
+                )
         except httpx.RequestError:
 
             self.query_one("#connection-status", Static).update(
@@ -364,10 +375,18 @@ class GeneWeaverDashboard(App):
                 f"Invalid API response: {exc}"
             )
 
-    async def load_alignment_results(self) -> None:
+
+    async def load_alignment_results(self) -> bool:
 
         if not self.current_job_id:
-            return
+            return False
+
+
+        results_status = self.query_one(
+            "#results-status", Static
+        )
+
+        results_status.update("Loading alignment results...")
 
         try:
             offset = self.current_page * PAGE_SIZE
@@ -385,6 +404,9 @@ class GeneWeaverDashboard(App):
                 response.raise_for_status()
                 results = response.json()
 
+                if not isinstance(results, list):
+                    raise ValueError("Expected a list of alignment results.")
+
             table = self.query_one("#alignment-table", DataTable)
 
             table.clear(columns=False)
@@ -401,31 +423,42 @@ class GeneWeaverDashboard(App):
                     str(hit.get("risk_category", "--")).upper(),
                 )
 
-            if not results:
-                self.query_one("#results-summary", Static).update(
-                    "ALIGNMENT RESULTS\n"
+
+
+            if self.total_alignments == 0:
+                results_status.update(
                     "No alignment hits found for this job."
+                )
+            else:
+                start = offset + 1
+                end = min(offset + len(results), self.total_alignments)
+
+                results_status.update(
+                    f"Showing results {start}-{end} "
+                    f"of {self.total_alignments}"
                 )
 
             self.update_pagination_controls()
+            return True
 
         except httpx.HTTPStatusError as exc:
 
-            self.query_one("#connection-status", Static).update(
+            results_status.update(
                 f"Could not load results: HTTP {exc.response.status_code}"
             )
-
+            return False
         except httpx.RequestError:
 
-            self.query_one("#connection-status", Static).update(
+            results_status.update(
                 "Network error while loading alignment results."
             )
-
+            return False
         except (ValueError, TypeError, KeyError) as exc:
 
-            self.query_one("#connection-status", Static).update(
+            results_status.update(
                 f"Invalid alignment results: {exc}"
             )
+            return False
 
     def update_pagination_controls(self) -> None:
 
