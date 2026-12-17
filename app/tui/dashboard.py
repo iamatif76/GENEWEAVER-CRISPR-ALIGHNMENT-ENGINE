@@ -172,12 +172,12 @@ class GeneWeaverDashboard(App):
 
         table.add_columns(
             "Chromosome",
-            "Start",
-            "End",
+            "Start Position",
+            "End Position",
             "Strand",
-            "Mismatches",
-            "Score",
-            "Risk",
+            "Mismatch Count",
+            "Alignment Score",
+            "Risk Category",
         )
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -226,7 +226,35 @@ class GeneWeaverDashboard(App):
         self.query_one("#alignment-table", DataTable).clear(
             columns=False
         )
+        self.query_one("#genome-info", Static).update(
+            "GENOME INFORMATION\nGenome: Not loaded\nLength: --\nChromosomes: --"
+        )
 
+        self.query_one("#guide-info", Static).update(
+            "GUIDE RNA INFORMATION\nGuide RNA: --\nPAM: --\nMax mismatches: --"
+        )
+
+        self.query_one("#progress-status", Static).update(
+            "Status: Waiting for job information"
+        )
+
+        self.query_one("#progress-label", Static).update(
+            "Progress: 0%"
+        )
+
+        self.query_one("#alignment-progress", ProgressBar).update(
+            progress=0
+        )
+
+        self.query_one("#results-summary", Static).update(
+            "ALIGNMENT RESULTS\nWaiting for alignment summary..."
+        )
+
+        self.query_one("#results-status", Static).update(
+            "Waiting for alignment results..."
+        )
+
+        self.update_pagination_controls()
         self.query_one("#connection-status", Static).update(
             "Connecting to GeneWeaver API..."
         )
@@ -271,8 +299,20 @@ class GeneWeaverDashboard(App):
                 status = job.get("status", "unknown")
                 self.job_status = status
 
+                status_messages = {
+                    "pending": "Waiting to start...",
+                    "running": "Alignment in progress...",
+                    "completed": "Alignment completed successfully!",
+                    "failed": "Alignment failed.",
+                }
+
+                status_message = status_messages.get(
+                    status.lower(),
+                    f"Unknown job status: {status}",
+                )
+
                 self.query_one("#progress-status", Static).update(
-                    f"Status: {status.upper()}"
+                    f"Status: {status_message}"
                 )
 
                 self.query_one("#progress-label", Static).update(
@@ -410,7 +450,6 @@ class GeneWeaverDashboard(App):
             table = self.query_one("#alignment-table", DataTable)
 
             table.clear(columns=False)
-
             for hit in results:
 
                 table.add_row(
