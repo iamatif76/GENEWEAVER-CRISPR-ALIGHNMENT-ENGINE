@@ -66,6 +66,8 @@ class GeneWeaverDashboard(App):
         super().__init__()
 
         self.poll_timer = None
+        self.consecutive_failures = 0
+
         self.current_genome_id = None
         self.job_status = None
 
@@ -218,6 +220,7 @@ class GeneWeaverDashboard(App):
 
         self.current_job_id = job_id
         self.current_genome_id = None
+        self.consecutive_failures = 0
         self.job_status = None
         self.current_page = 0
         self.total_alignments = 0
@@ -266,6 +269,7 @@ class GeneWeaverDashboard(App):
                 1.0,
                 lambda: self.refresh_job(job_id),
             )
+
 
     async def refresh_job(self, job_id: str) -> None:
 
@@ -323,10 +327,6 @@ class GeneWeaverDashboard(App):
                     "#alignment-progress", ProgressBar
                 ).update(progress=progress)
 
-                self.query_one("#connection-status", Static).update(
-                    "Connected to GeneWeaver API"
-                )
-
                 # Genome information
                 genome_id = job.get("genome_id")
 
@@ -364,8 +364,9 @@ class GeneWeaverDashboard(App):
                     f"Low risk: {summary.get('low_risk_count', 0)}"
                 )
 
-                # Fetch individual results after completion.
+                # Fetch individual results after completion
                 if status == "completed":
+
                     if self.results_loaded_for_job != job_id:
                         self.current_page = 0
 
@@ -374,7 +375,7 @@ class GeneWeaverDashboard(App):
                         if results_loaded:
                             self.results_loaded_for_job = job_id
 
-                # Stop polling after completion or failure.
+                # Stop polling after completion or failure
                 if status in ("completed", "failed"):
 
                     if self.poll_timer is not None:
@@ -388,25 +389,55 @@ class GeneWeaverDashboard(App):
                             f"Status: FAILED\nError: {error}"
                         )
 
+                # Connection recovery notification
+                if self.consecutive_failures > 0:
+
+                    self.query_one("#connection-status", Static).update(
+                        "API connection restored after "
+                        f"{self.consecutive_failures} failed attempt(s)."
+                    )
+
+                else:
+                    self.query_one("#connection-status", Static).update(
+                        "Connected to GeneWeaver API"
+                    )
+
+                # Reset failure counter after successful refresh
+                self.consecutive_failures = 0
+
         except httpx.HTTPStatusError as exc:
 
             if exc.response.status_code == 404:
-                message = "Job ID or genome not found. Check the ID and try again."
 
-                self.query_one("#connection-status", Static).update(message)
+                message = (
+                    "Job ID or genome not found. "
+                    "Check the ID and try again."
+                )
+
+                self.query_one("#connection-status", Static).update(
+                    message
+                )
 
                 if self.poll_timer is not None:
                     self.poll_timer.stop()
                     self.poll_timer = None
 
             else:
+                self.consecutive_failures += 1
+
                 self.query_one("#connection-status", Static).update(
-                    f"Temporary API error: HTTP {exc.response.status_code}. Retrying..."
+                    f"Temporary API error: HTTP "
+                    f"{exc.response.status_code}. "
+                    f"Retry attempt: {self.consecutive_failures}"
                 )
+
         except httpx.RequestError:
 
+            self.consecutive_failures += 1
+
             self.query_one("#connection-status", Static).update(
-                "Cannot connect to API. Is the FastAPI server running?"
+                "Cannot connect to API. "
+                f"Retry attempt: {self.consecutive_failures}"
             )
 
         except (ValueError, KeyError, TypeError) as exc:
@@ -414,8 +445,6 @@ class GeneWeaverDashboard(App):
             self.query_one("#connection-status", Static).update(
                 f"Invalid API response: {exc}"
             )
-
-
     async def load_alignment_results(self) -> bool:
 
         if not self.current_job_id:
