@@ -37,7 +37,16 @@ class GeneWeaverDashboard(App):
         color: white;
         height: auto;
     }
-
+    #genome-info,
+    #guide-info {
+        width: 1fr;
+        height: auto;
+        min-height: 5;
+    }
+    #info-row {
+        width: 100%;
+        height: 9;
+    }
     Input {
         margin: 1;
     }
@@ -98,18 +107,18 @@ class GeneWeaverDashboard(App):
                 id="connection-status",
             )
 
-        yield Static(
-            "GENOME INFORMATION\nGenome: Not loaded\nLength: --\nChromosomes: --",
-            id="genome-info",
-            classes="panel panel-content",
-        )
+        with Horizontal(id="info-row"):
+            yield Static(
+                "GENOME INFORMATION\nGenome: Not loaded\nLength: --\nChromosomes: --",
+                id="genome-info",
+                classes="panel panel-content",
+            )
 
-        yield Static(
-            "GUIDE RNA INFORMATION\nGuide RNA: --\nPAM: --\nMax mismatches: --",
-            id="guide-info",
-            classes="panel panel-content",
-        )
-
+            yield Static(
+                "GUIDE RNA INFORMATION\nGuide RNA: --\nPAM: --\nMax mismatches: --",
+                id="guide-info",
+                classes="panel panel-content",
+            )
         with Vertical(classes="panel"):
             yield Static(
                 "ALIGNMENT PROGRESS",
@@ -174,12 +183,12 @@ class GeneWeaverDashboard(App):
 
         table.add_columns(
             "Chromosome",
-            "Start Position",
-            "End Position",
+            "Start",
+            "End",
             "Strand",
-            "Mismatch Count",
-            "Alignment Score",
-            "Risk Category",
+            "Mismatches",
+            "Score",
+            "Risk",
         )
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
