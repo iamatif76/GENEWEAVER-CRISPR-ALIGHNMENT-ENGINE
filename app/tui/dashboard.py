@@ -84,6 +84,7 @@ class GeneWeaverDashboard(App):
         self.current_page = 0
         self.total_alignments = 0
         self.results_loaded_for_job = None
+        self.pagination_loading = False
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -196,12 +197,18 @@ class GeneWeaverDashboard(App):
         button_id = event.button.id
 
         if button_id == "prev-page":
+            if self.pagination_loading:
+                return
+
             if self.current_page > 0:
                 self.current_page -= 1
                 await self.load_alignment_results()
             return
 
         if button_id == "next-page":
+            if self.pagination_loading:
+                return
+
             total_pages = max(
                 1,
                 (self.total_alignments + PAGE_SIZE - 1) // PAGE_SIZE,
@@ -271,7 +278,16 @@ class GeneWeaverDashboard(App):
             "Connecting to GeneWeaver API..."
         )
 
-        await self.refresh_job(job_id)
+        track_button = self.query_one("#track-button", Button)
+
+        track_button.disabled = True
+        track_button.label = "Connecting..."
+
+        try:
+            await self.refresh_job(job_id)
+        finally:
+            track_button.label = "Track Alignment"
+            track_button.disabled = False
 
         if self.job_status not in ("completed", "failed"):
             self.poll_timer = self.set_interval(
@@ -464,6 +480,9 @@ class GeneWeaverDashboard(App):
             "#results-status", Static
         )
 
+        self.pagination_loading = True
+        self.update_pagination_controls()
+
         results_status.update("Loading alignment results...")
 
         try:
@@ -536,9 +555,10 @@ class GeneWeaverDashboard(App):
                 f"Invalid alignment results: {exc}"
             )
             return False
-
+        finally:
+            self.pagination_loading = False
+            self.update_pagination_controls()
     def update_pagination_controls(self) -> None:
-
         total_pages = max(
             1,
             (self.total_alignments + PAGE_SIZE - 1) // PAGE_SIZE,
@@ -548,14 +568,16 @@ class GeneWeaverDashboard(App):
             f"Page {self.current_page + 1} / {total_pages}"
         )
 
-        self.query_one("#prev-page", Button).disabled = (
-            self.current_page == 0
+        prev_button = self.query_one("#prev-page", Button)
+        next_button = self.query_one("#next-page", Button)
+
+        prev_button.disabled = (
+            self.pagination_loading or self.current_page == 0
         )
 
-        self.query_one("#next-page", Button).disabled = (
-            self.current_page + 1 >= total_pages
+        next_button.disabled = (
+            self.pagination_loading
+            or self.current_page + 1 >= total_pages
         )
-
-
 if __name__ == "__main__":
     GeneWeaverDashboard().run()
