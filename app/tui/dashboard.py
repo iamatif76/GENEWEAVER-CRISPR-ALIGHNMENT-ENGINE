@@ -75,6 +75,7 @@ class GeneWeaverDashboard(App):
         super().__init__()
 
         self.poll_timer = None
+        self.refresh_in_progress = False
         self.consecutive_failures = 0
 
         self.current_genome_id = None
@@ -291,7 +292,7 @@ class GeneWeaverDashboard(App):
 
         if self.job_status not in ("completed", "failed"):
             self.poll_timer = self.set_interval(
-                1.0,
+                2.0,
                 lambda: self.refresh_job(job_id),
             )
 
@@ -300,6 +301,11 @@ class GeneWeaverDashboard(App):
 
         if job_id != self.current_job_id:
             return
+
+        if self.refresh_in_progress:
+            return
+
+        self.refresh_in_progress = True
 
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
@@ -356,22 +362,27 @@ class GeneWeaverDashboard(App):
                 genome_id = job.get("genome_id")
 
                 if genome_id and genome_id != self.current_genome_id:
+                    try:
+                        genome_response = await client.get(
+                            f"{API_BASE_URL}/genomes/{genome_id}"
+                        )
 
-                    genome_response = await client.get(
-                        f"{API_BASE_URL}/genomes/{genome_id}"
-                    )
+                        genome_response.raise_for_status()
+                        genome = genome_response.json()
 
-                    genome_response.raise_for_status()
-                    genome = genome_response.json()
+                        self.query_one("#genome-info", Static).update(
+                            "GENOME INFORMATION\n"
+                            f"Genome: {genome.get('name', 'Unknown')}\n"
+                            f"Length: {genome.get('total_bases', 0):,} bases\n"
+                            f"Chromosomes: {genome.get('chromosome_count', '--')}"
+                        )
 
-                    self.query_one("#genome-info", Static).update(
-                        "GENOME INFORMATION\n"
-                        f"Genome: {genome.get('name', 'Unknown')}\n"
-                        f"Length: {genome.get('total_bases', 0):,} bases\n"
-                        f"Chromosomes: {genome.get('chromosome_count', '--')}"
-                    )
+                        self.current_genome_id = genome_id
 
-                    self.current_genome_id = genome_id
+                    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                        self.query_one("#genome-info", Static).update(
+                            f"GENOME INFORMATION\nUnable to load genome: {exc}"
+                        )
 
                 # Alignment summary
                 summary = job.get("summary") or {}
@@ -435,8 +446,8 @@ class GeneWeaverDashboard(App):
             if exc.response.status_code == 404:
 
                 message = (
-                    "Job ID or genome not found. "
-                    "Check the ID and try again."
+                    f"Job {job_id} not found. "
+                    "Check the job ID and try again."
                 )
 
                 self.query_one("#connection-status", Static).update(
@@ -470,6 +481,9 @@ class GeneWeaverDashboard(App):
             self.query_one("#connection-status", Static).update(
                 f"Invalid API response: {exc}"
             )
+        finally:
+            self.refresh_in_progress = False
+
     async def load_alignment_results(self) -> bool:
 
         if not self.current_job_id:
